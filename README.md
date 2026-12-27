@@ -53,9 +53,9 @@ Pure Machine Learning models (like raw XGBoost) extrapolate unpredictably under 
 ### 2. The Machine Learning Modifier (Behavioral Residuals)
 
 While the S-Curve provides the macro-anchor, different borrower profiles react to the exact same rate incentive with vastly different efficiencies.
-* **Residual Training:** A Scikit-Learn `RandomForestRegressor` is trained exclusively on the residual errors of the S-Curve.
+* **Residual Training:** A Scikit-Learn `RandomForestRegressor` is trained exclusively on the residual errors of the S-Curve, measured as monthly speeds (SMM).
 * **Loan-Level Covariates:** The model ingests behavioral features such as FICO scores (borrower rationality/efficiency) and Burnout indicators (historical path dependency).
-* **Hybrid Evaluation:** Final Prepayment Speed = S-Curve Base + ML Residual Prediction, bounded strictly between 0% and 100%.
+* **Hybrid Evaluation:** Monthly Speed = S-Curve SMM + ML Residual Prediction, then annualised to a CPR and bounded between 0% and 99%. A borrower group can prepay faster than the S-Curve maximum, which is an average across borrowers.
 
 ### 3. Asymmetric Non-Maturing Deposit (NMD) Betas
 

@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import curve_fit
 from sklearn.ensemble import RandomForestRegressor
-from src.behavioral_models.prepayment_model import MortgagePrepaymentModel
+from src.behavioral_models.prepayment_model import MortgagePrepaymentModel, cpr_to_smm
 
 class HybridPrepaymentCalibrator:
     """
@@ -61,8 +61,10 @@ class HybridPrepaymentCalibrator:
             self._sigmoid_function(df['incentive'].values, fitted_max, fitted_steepness, fitted_shift)
         )
 
-        # Residual = Actual Empirical CPR - S-Curve Predicted CPR
-        df['residual'] = df['empirical_cpr'] - df['s_curve_prediction']
+        # Residual = Actual SMM - S-Curve SMM. This must be monthly: one loan's
+        # annualised speed is 0% or 100%, and the mean of those is the monthly
+        # speed, not the annual one.
+        df['residual'] = df['empirical_smm'] - cpr_to_smm(df['s_curve_prediction'])
 
         # Step 3: Train the Machine Learning Modifier
         features = df[['incentive', 'fico', 'burnout']].values

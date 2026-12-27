@@ -1,5 +1,13 @@
 import numpy as np
 
+def cpr_to_smm(cpr):
+    """Annual prepayment speed (CPR) to the equivalent monthly speed (SMM)."""
+    return 1.0 - (1.0 - cpr)**(1.0 / 12.0)
+
+def smm_to_cpr(smm):
+    """Monthly prepayment speed (SMM) to the equivalent annual speed (CPR)."""
+    return 1.0 - (1.0 - smm)**12
+
 class MortgagePrepaymentModel:
     """
     Hybrid Mortgage Prepayment Model.
@@ -14,6 +22,7 @@ class MortgagePrepaymentModel:
         :param max_cpr: Maximum prepayment speed during the peak of a refinancing boom.
         :param steepness: How aggressively customers react to rate drops (beta).
         :param shift_bps: The rate incentive required to hit the midpoint of the refi boom.
+        :param ml_residual_model: Predicts the residual to add to the S-Curve, as a MONTHLY speed (SMM).
         """
         self.base_cpr = base_cpr
         self.max_cpr = max_cpr
@@ -39,15 +48,18 @@ class MortgagePrepaymentModel:
             # Scale the sigmoid to bounce between the Base CPR and the Max CPR
             anchor_cpr = self.base_cpr + (self.max_cpr - self.base_cpr) * sigmoid
 
-        # 2. The Machine Learning modifier
-        ml_adjustment = 0.0
+        # 2. The Machine Learning modifier, applied to the monthly speed.
+        # A loan either prepays in a month or it doesn't, so averages are only
+        # meaningful as monthly speeds: annualise after averaging, never before.
+        final_cpr = anchor_cpr
         if self.ml_residual_model is not None:
             # Predict expects a 2D array: [[incentive, fico, burnout]]
             features = np.array([[incentive, fico, burnout]])
-            ml_adjustment = self.ml_residual_model.predict(features)[0]
+            monthly_residual = self.ml_residual_model.predict(features)[0]
+            smm = np.clip(cpr_to_smm(anchor_cpr) + monthly_residual, 0.0, 1.0)
+            final_cpr = smm_to_cpr(smm)
 
-        # 3. Combine and Enforce MRM Physical Bounds (0%-100%)
-        final_cpr = anchor_cpr + ml_adjustment
+        # 3. Enforce MRM Physical Bounds (0%-100%)
         return float(np.clip(final_cpr, 0.0, 0.99))
     
     def __repr__(self) -> str:
