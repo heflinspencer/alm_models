@@ -182,21 +182,34 @@ class NonMaturingDeposit(Instrument):
     Cash flows are modeled using a behavioural assumption of annual runoff (decay rate)
     up to a maximum modeling horizon.
     """
-    def __init__(self, notional: float, rate: float, max_maturity: float, decay_rate: float, beta_model=None):
+    def __init__(self, notional: float, rate: float, max_maturity: float, decay_rate: float,
+                 beta_model=None, curve: YieldCurve = None):
+        """
+        :param beta_model: Moves the deposit rate when the 3-month rate moves.
+        :param curve: The curve before any shock. Required with a beta model, because
+        the betas apply to the change from this curve's 3-month rate.
+        """
+        if beta_model is not None and curve is None:
+            raise ValueError("A deposit with a beta model needs a curve.")
         # Interpret max_maturity as the modeling horizon (e.g., cut off after 10 years)
         super().__init__(notional, rate, max_maturity)
         self.decay_rate = decay_rate
         self.beta_model = beta_model
+        self.curve = curve
     
     def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
         periods = int(np.floor(self.maturity))
         cash_flows = {}
 
         if self.beta_model is not None:
-            if curve is None:
-                raise ValueError("A deposit with a beta model needs a curve.")
-            current_market_rate = curve.get_rate(0.25)
-            active_rate = self.beta_model.calculate_deposit_rate(self.rate, current_market_rate)
+            # The betas apply to the move from my own curve to the active one,
+            # so with no shock the deposit rate does not change
+            active_curve = curve if curve is not None else self.curve
+            active_rate = self.beta_model.calculate_deposit_rate(
+                base_deposit_rate=self.rate,
+                base_market_rate=self.curve.get_rate(0.25),
+                current_market_rate=active_curve.get_rate(0.25)
+            )
         else:
             active_rate = self.rate
 

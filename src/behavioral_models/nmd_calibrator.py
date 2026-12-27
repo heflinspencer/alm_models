@@ -74,11 +74,7 @@ class NMDBetaCalibrator:
         calibrated_up_beta = fit_beta(up_cycle['delta_mkt'], up_cycle['delta_dep'])
         calibrated_down_beta = fit_beta(down_cycle['delta_mkt'], down_cycle['delta_dep'])
 
-        # Get the most recent market rate to act as the baseline for future shocks
-        base_market_rate = float(df['market_rate'].iloc[-1])
-
         return NMDBetaModel(
             up_beta=calibrated_up_beta,
-            down_beta=calibrated_down_beta,
-            base_market_rate=base_market_rate
+            down_beta=calibrated_down_beta
         )

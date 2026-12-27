@@ -178,10 +178,37 @@ def test_revolving_credit_cash_flows():
     # Net CF = 510 +3400 = 3910
     assert np.isclose(cfs[3.0], 3910.0)
 
-def test_nmd_with_beta_model_needs_a_curve():
-    # The beta model reads the 3-month rate, so it cannot run without a curve
-    nmd = NonMaturingDeposit(notional=-100.0, rate=0.01, max_maturity=3.0,
-                             decay_rate=0.2, beta_model=NMDBetaModel(0.3, 0.7))
+# The 3-month point starts at 4% and the long end stays at 5%
+BASE_CURVE = YieldCurve(tenors=[0.25, 10.0], rates=[0.04, 0.05])
 
+def make_beta_deposit(curve=BASE_CURVE):
+    return NonMaturingDeposit(notional=-100.0, rate=0.01, max_maturity=3.0,
+                              decay_rate=0.2, curve=curve,
+                              beta_model=NMDBetaModel(up_beta=0.30, down_beta=0.70))
+
+def test_nmd_with_beta_model_needs_a_curve():
+    # The betas apply to the change from today's 3-month rate, which comes
+    # from the curve, so the deposit cannot be built without one
     with pytest.raises(ValueError, match="curve"):
-        nmd.get_cash_flows()
+        make_beta_deposit(curve=None)
+
+@pytest.mark.parametrize("level", [0.02, 0.04, 0.06])
+def test_nmd_does_not_reprice_without_a_shock(level):
+    # With no shock the betas do nothing, whatever the level of rates
+    curve = YieldCurve(tenors=[0.25, 10.0], rates=[level, level])
+    plain = NonMaturingDeposit(notional=-100.0, rate=0.01, max_maturity=3.0, decay_rate=0.2)
+
+    assert make_beta_deposit(curve).get_cash_flows(curve) == plain.get_cash_flows()
+    assert make_beta_deposit(curve).get_cash_flows() == plain.get_cash_flows()
+
+@pytest.mark.parametrize("shocked_3m, expected_rate", [
+    (0.05, 0.013),  # +100 bps: 1.00% + 30% of 1.00% = 1.30%
+    (0.03, 0.003),  # -100 bps: 1.00% - 70% of 1.00% = 0.30%
+    (0.01, 0.0),    # -300 bps: 1.00% - 70% of 3.00% is below zero, so 0.00%
+])
+def test_nmd_reprices_by_the_beta_under_a_shock(shocked_3m, expected_rate):
+    shocked = YieldCurve(tenors=[0.25, 10.0], rates=[shocked_3m, 0.05])
+    cfs = make_beta_deposit().get_cash_flows(shocked)
+
+    # Year 1: 20 of runoff plus interest on 100
+    assert np.isclose(cfs[1.0], -(20.0 + 100.0 * expected_rate))
