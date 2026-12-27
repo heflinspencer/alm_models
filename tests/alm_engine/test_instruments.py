@@ -7,6 +7,7 @@ from src.alm_engine.instruments import NonMaturingDeposit
 from src.alm_engine.instruments import InterestRateSwap
 from src.alm_engine.instruments import RepurchaseAgreement
 from src.alm_engine.instruments import RevolvingCredit
+from src.alm_engine.instruments import payment_times
 from src.behavioral_models.nmd_beta_model import NMDBetaModel
 
 def test_term_deposit_cash_flows():
@@ -282,3 +283,86 @@ def test_nmd_reprices_by_the_beta_under_a_shock(shocked_3m, expected_rate):
     # Month 1: a month of runoff plus a month's interest on 100
     runoff = 100.0 * (1.0 - 0.80 ** (1.0 / 12.0))
     assert np.isclose(cfs[1 / 12], -(runoff + 100.0 * expected_rate / 12))
+
+def flat_curve(rate):
+    return YieldCurve(tenors=[0.0, 30.0], rates=[rate, rate])
+
+def present_value(cash_flows, rate):
+    return sum(cf * np.exp(-rate * t) for t, cf in cash_flows.items())
+
+def test_bond_between_coupon_dates_pays_on_its_true_dates():
+    # 2.4 years left: coupons every half year, counted back from maturity.
+    # The next coupon is paid in full, including the part already accrued.
+    bond = FixedRateBond(notional=100.0, rate=0.05, maturity=2.4)
+    cfs = bond.get_cash_flows()
+
+    assert np.allclose(list(cfs.keys()), [0.4, 0.9, 1.4, 1.9, 2.4])
+    assert np.allclose(list(cfs.values()), [2.5, 2.5, 2.5, 2.5, 102.5])
+
+def test_bond_in_its_last_period_still_pays_its_coupon():
+    cfs = FixedRateBond(notional=100.0, rate=0.05, maturity=0.3).get_cash_flows()
+
+    assert np.allclose(list(cfs.keys()), [0.3])
+    assert np.allclose(list(cfs.values()), [102.5])
+
+@pytest.mark.parametrize("rate", [0.05, 0.07, 0.03])
+def test_floater_between_resets_pays_its_current_rate_then_resets(rate):
+    # 2.4 years left: next payment in 0.15 years, already fixed at 4.40%.
+    # After it the note is worth par, so today it is worth par plus that
+    # coupon (1.10), discounted for 0.15 years at whatever rates now are.
+    frn = FloatingRateNote(notional=100.0, spread=0.0, maturity=2.4,
+                           curve=flat_curve(0.05), current_rate=0.044)
+    cfs = frn.get_cash_flows(flat_curve(rate))
+
+    assert len(cfs) == 10
+    assert np.isclose(min(cfs), 0.15)
+    assert np.isclose(present_value(cfs, rate), 101.10 * np.exp(-rate * 0.15))
+
+def test_floater_uses_a_known_current_rate_on_a_reset_date():
+    frn = FloatingRateNote(notional=100.0, spread=0.01, maturity=2.0,
+                           curve=flat_curve(0.05), current_rate=0.044)
+
+    # A quarter of 4.40% plus the 1.00% spread
+    assert np.isclose(frn.get_cash_flows()[0.25], 1.35)
+
+@pytest.mark.parametrize("rate", [0.05, 0.07, 0.03])
+@pytest.mark.parametrize("is_payer, sign", [(True, 1.0), (False, -1.0)])
+def test_swap_between_resets(rate, is_payer, sign):
+    # Floating leg: the floater above less its principal at 2.4 years.
+    # Fixed leg: 2.5 every half year, counted back from maturity.
+    swap = InterestRateSwap(notional=100.0, fixed_rate=0.05, float_spread=0.0, maturity=2.4,
+                            curve=flat_curve(0.05), is_payer=is_payer, current_rate=0.044)
+
+    floating_leg = 101.10 * np.exp(-rate * 0.15) - 100.0 * np.exp(-rate * 2.4)
+    fixed_leg = sum(2.5 * np.exp(-rate * t) for t in (0.4, 0.9, 1.4, 1.9, 2.4))
+
+    value = present_value(swap.get_cash_flows(flat_curve(rate)), rate)
+    assert np.isclose(value, sign * (floating_leg - fixed_leg))
+
+def test_swap_with_an_odd_number_of_quarters_pays_fixed_at_maturity():
+    # 2.25 years left: fixed payments fall at 0.25, 0.75, ... 2.25, not 0.5 ... 2.0
+    swap = InterestRateSwap(notional=100.0, fixed_rate=0.05, float_spread=0.0, maturity=2.25,
+                            curve=flat_curve(0.05), is_payer=True)
+
+    # On a reset date the floating leg is worth par less the principal
+    floating_leg = 100.0 - 100.0 * np.exp(-0.05 * 2.25)
+    fixed_leg = sum(2.5 * np.exp(-0.05 * t) for t in (0.25, 0.75, 1.25, 1.75, 2.25))
+
+    assert np.isclose(present_value(swap.get_cash_flows(), 0.05), floating_leg - fixed_leg)
+
+@pytest.mark.parametrize("maturity", [2.0, 2.0 + 1e-10, 2.0 - 1e-10])
+def test_rounding_error_in_a_maturity_does_not_add_a_payment(maturity):
+    times = payment_times(maturity, per_year=2)
+
+    assert len(times) == 4
+    assert np.allclose(times, [0.5, 1.0, 1.5, 2.0])
+
+@pytest.mark.parametrize("build", [
+    lambda: FloatingRateNote(notional=100.0, spread=0.0, maturity=2.4, curve=flat_curve(0.05)),
+    lambda: InterestRateSwap(notional=100.0, fixed_rate=0.05, float_spread=0.0,
+                             maturity=2.4, curve=flat_curve(0.05)),
+], ids=["floater", "swap"])
+def test_between_resets_the_current_rate_is_required(build):
+    # It was fixed in the past, so today's curve cannot supply it
+    with pytest.raises(ValueError, match="current_rate"):
+        build()

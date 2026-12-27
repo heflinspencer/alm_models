@@ -3,6 +3,44 @@ import numpy as np
 from src.alm_engine.yield_curve import YieldCurve
 from src.behavioral_models.prepayment_model import MortgagePrepaymentModel, cpr_to_smm
 
+def payment_times(maturity: float, per_year: int) -> list[float]:
+    """
+    Payment times in years, counted back from maturity, so that a payment always
+    falls on the maturity date and any short period comes first.
+    """
+    periods = maturity * per_year
+    whole = round(periods)
+    if abs(periods - whole) < 1e-6:
+        return [k / per_year for k in range(1, whole + 1)]
+    count = int(np.ceil(periods))
+    return [maturity - (count - k) / per_year for k in range(1, count + 1)]
+
+def check_current_rate(maturity: float, per_year: int, current_rate: float):
+    """Between reset dates the current rate was fixed in the past, so it must be given."""
+    times = payment_times(maturity, per_year)
+    if times and current_rate is None and abs(times[0] - 1.0 / per_year) > 1e-6:
+        raise ValueError("Between reset dates, current_rate is required: it was fixed "
+                         "in the past, so today's curve cannot supply it.")
+
+def quarterly_floating_rates(times: list[float], own_curve: YieldCurve,
+                             active_curve: YieldCurve, current_rate: float) -> list[float]:
+    """
+    The rate earned over each quarter (not annualised), before any spread.
+
+    The first was fixed before any shock: it is the rate given, or else comes from the
+    curve the instrument was built with. The rest are forwards on the active curve.
+    """
+    rates = []
+    for p, t in enumerate(times):
+        if p == 0 and current_rate is not None:
+            rates.append(current_rate / 4.0)
+            continue
+        projection_curve = own_curve if p == 0 else active_curve
+        t_prev = 0.0 if p == 0 else times[p - 1]
+        rates.append(projection_curve.get_discount_factor(t_prev)
+                     / projection_curve.get_discount_factor(t) - 1.0)
+    return rates
+
 class Instrument(ABC):
     """
     Abstract base class for all balance sheet instruments.
@@ -107,24 +145,19 @@ class RetailMortgage(Instrument):
 class FixedRateBond(Instrument):
     """
     A fixed income instrument paying semi-annual coupons and returning principal at maturity.
+    Between coupon dates the next coupon is paid in full, so values include accrued interest.
     """
     def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
-        periods = int(np.floor(self.maturity * 2))
-        cash_flows = {}
-
-        if periods <=0:
-            return {self.maturity: self.notional}
+        times = payment_times(self.maturity, per_year=2)
+        if not times:
+            return {max(self.maturity, 0.0): self.notional}
             
         coupon_payment = self.notional * (self.rate / 2.0)
 
-        for p in range(1, periods):
-            # Time t increases in 0.5 year increments
-            t = p * 0.5
-            cash_flows[t] = coupon_payment
+        cash_flows = {t: coupon_payment for t in times}
 
         # Final period pays the last coupon plus the principal
-        final_t  = periods * 0.5
-        cash_flows[final_t] = coupon_payment + self.notional
+        cash_flows[times[-1]] += self.notional
 
         return cash_flows
         
@@ -132,37 +165,35 @@ class FloatingRateNote(Instrument):
     """
     A floating rate note paying a coupon linked to implied forward rate plus a spread.
     """
-    def __init__(self, notional: float, spread: float, maturity: float, curve: YieldCurve):
+    def __init__(self, notional: float, spread: float, maturity: float, curve: YieldCurve,
+                 current_rate: float = None):
+        """
+        :param current_rate: The annual rate already fixed for the current quarter, before
+        the spread. Required between reset dates. On a reset date it defaults to my curve.
+        """
+        check_current_rate(maturity, 4, current_rate)
         # I store the spread in the 'rate' attribute of the base class
         super().__init__(notional, spread, maturity)
         self.curve = curve
+        self.current_rate = current_rate
 
     def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
         # Later coupons reset to the active curve, so they move under a shock
         active_curve = curve if curve is not None else self.curve
-        periods = int(np.floor(self.maturity * 4))
+        times = payment_times(self.maturity, per_year=4)
         cash_flows = {}
-        if periods <= 0:
-            return {self.maturity: self.notional}
+        if not times:
+            return {max(self.maturity, 0.0): self.notional}
         
-        for p in range(1, periods +1):
-            t = p * 0.25
-            t_prev = (p - 1) * 0.25
-
-            # Implied forward rate for 3-month period. The first coupon was
-            # fixed before any shock, so it always comes from my own curve.
-            projection_curve = self.curve if p == 1 else active_curve
-            df_prev = projection_curve.get_discount_factor(t_prev)
-            df_curr = projection_curve.get_discount_factor(t)
-            forward_rate_qtr = (df_prev / df_curr) - 1.0
-
+        rates = quarterly_floating_rates(times, self.curve, active_curve, self.current_rate)
+        for t, forward_rate_qtr in zip(times, rates):
             # Divide the annualised spread by 4 for the quarterly payment
             quarterly_spread = self.rate / 4.0
 
             # Quarterly Coupon = Notional * (Quarterly Forward Rate + Quarterly Spread)
             coupon = self.notional * (forward_rate_qtr + quarterly_spread)
 
-            if p == periods:
+            if t == times[-1]:
                 cash_flows[t] = coupon + self.notional
             else:
                 cash_flows[t] = coupon
@@ -238,39 +269,36 @@ class InterestRateSwap(Instrument):
     Crucially, standard IRS do NOT exchange principal at maturity.
     """
     def __init__(self, notional: float, fixed_rate: float, float_spread: float,
-                 maturity: float, curve: YieldCurve, is_payer: bool = True):
+                 maturity: float, curve: YieldCurve, is_payer: bool = True,
+                 current_rate: float = None):
+        """
+        :param current_rate: The annual floating rate already fixed for the current quarter,
+        before the spread. Required between reset dates. On a reset date it defaults to my curve.
+        """
+        check_current_rate(maturity, 4, current_rate)
         # I store the fixed rate in the base class 'rate' attribute
         super().__init__(notional, fixed_rate, maturity)
         self.float_spread = float_spread
         self.curve = curve
+        self.current_rate = current_rate
         self.is_payer = is_payer # True = Pay Fixed/Rec Float. False = Rec Fixed/Pay Float
 
     def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
         # Later floating payments reset to the active curve, so they move under a shock
         active_curve = curve if curve is not None else self.curve
         # Step through time in quarters (the highest frequency leg)
-        periods_quarterly = int(np.floor(self.maturity * 4))
+        times = payment_times(self.maturity, per_year=4)
         cash_flows = {}
 
-        if periods_quarterly <= 0:
-            return {}
-        
-        for p in range(1, periods_quarterly + 1):
-            t = p * 0.25
-            t_prev = (p - 1) * 0.25
-
-            # 1. Floating Leg (Quarterly). The first payment was fixed before
-            # any shock, so it always comes from my own curve.
-            projection_curve = self.curve if p == 1 else active_curve
-            df_prev = projection_curve.get_discount_factor(t_prev)
-            df_curr = projection_curve.get_discount_factor(t)
-            forward_rate_qtr = (df_prev / df_curr) - 1.0
+        rates = quarterly_floating_rates(times, self.curve, active_curve, self.current_rate)
+        for p, (t, forward_rate_qtr) in enumerate(zip(times, rates)):
+            # 1. Floating Leg (Quarterly)
             quarterly_spread = self.float_spread / 4.0
             float_cf = self.notional * (forward_rate_qtr + quarterly_spread)
 
-            # 2. Fixed Leg (Semi-annual - only occurs on even quarters)
+            # 2. Fixed Leg (Semi-annual - every second quarter, counted back from maturity)
             fixed_cf = 0.0
-            is_semi_annual_date = (p % 2 == 0)
+            is_semi_annual_date = ((len(times) - 1 - p) % 2 == 0)
             if is_semi_annual_date:
                 fixed_cf = self.notional * (self.rate / 2.0)
 
