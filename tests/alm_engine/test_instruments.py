@@ -7,6 +7,7 @@ from src.alm_engine.instruments import NonMaturingDeposit
 from src.alm_engine.instruments import InterestRateSwap
 from src.alm_engine.instruments import RepurchaseAgreement
 from src.alm_engine.instruments import RevolvingCredit
+from src.behavioral_models.nmd_beta_model import NMDBetaModel
 
 def test_term_deposit_cash_flows():
     # A 100k deposit at 5% for 2 years
@@ -177,3 +178,10 @@ def test_revolving_credit_cash_flows():
     # Net CF = 510 +3400 = 3910
     assert np.isclose(cfs[3.0], 3910.0)
 
+def test_nmd_with_beta_model_needs_a_curve():
+    # The beta model reads the 3-month rate, so it cannot run without a curve
+    nmd = NonMaturingDeposit(notional=-100.0, rate=0.01, max_maturity=3.0,
+                             decay_rate=0.2, beta_model=NMDBetaModel(0.3, 0.7))
+
+    with pytest.raises(ValueError, match="curve"):
+        nmd.get_cash_flows()

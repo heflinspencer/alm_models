@@ -19,9 +19,12 @@ class Instrument(ABC):
         self.maturity = maturity
 
     @abstractmethod
-    def get_cash_flows(self) -> dict[float, float]:
+    def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
         """
         Returns a dictionary mapping time t (in years) to its respective cash flow amount.
+
+        :param curve: The active (possibly shocked) curve, passed in by ALMEngine.
+        Fixed instruments ignore it. Rate-sensitive ones use it to project cash flows.
         """
         pass
 
@@ -30,7 +33,7 @@ class TermDeposit(Instrument):
     A liability product that pays principal and compounded interest
     in a single bullet payment at maturity.
     """
-    def get_cash_flows(self) -> dict[float, float]:
+    def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
         if self.maturity <= 0:
             return {0.0: self.notional}
         
@@ -55,7 +58,7 @@ class RetailMortgage(Instrument):
         self.fico = fico
         self.burnout = burnout
 
-    def get_cash_flows(self, pricing_context: YieldCurve = None) -> dict[float, float]:
+    def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
         periods = int(np.floor(self.maturity))
         
         if periods <= 0 or self.rate == 0.0:
@@ -69,8 +72,8 @@ class RetailMortgage(Instrument):
         remaining_balance = self.notional
 
         # Pricing Context Queries
-        if pricing_context:
-            current_market_rate = pricing_context.get_rate(10.0)
+        if curve is not None:
+            current_market_rate = curve.get_rate(10.0)
         else:
             current_market_rate = self.rate
 
@@ -112,7 +115,7 @@ class FixedRateBond(Instrument):
     """
     A fixed income instrument paying semi-annual coupons and returning principal at maturity.
     """
-    def get_cash_flows(self) -> dict[float, float]:
+    def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
         periods = int(np.floor(self.maturity * 2))
         cash_flows = {}
 
@@ -141,7 +144,9 @@ class FloatingRateNote(Instrument):
         super().__init__(notional, spread, maturity)
         self.curve = curve
 
-    def get_cash_flows(self) -> dict[float, float]:
+    def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
+        # Later coupons reset to the active curve, so they move under a shock
+        active_curve = curve if curve is not None else self.curve
         periods = int(np.floor(self.maturity * 4))
         cash_flows = {}
         if periods <= 0:
@@ -151,9 +156,11 @@ class FloatingRateNote(Instrument):
             t = p * 0.25
             t_prev = (p - 1) * 0.25
 
-            # Implied forward rate for 3-month period
-            df_prev = self.curve.get_discount_factor(t_prev)
-            df_curr = self.curve.get_discount_factor(t)
+            # Implied forward rate for 3-month period. The first coupon was
+            # fixed before any shock, so it always comes from my own curve.
+            projection_curve = self.curve if p == 1 else active_curve
+            df_prev = projection_curve.get_discount_factor(t_prev)
+            df_curr = projection_curve.get_discount_factor(t)
             forward_rate_qtr = (df_prev / df_curr) - 1.0
 
             # Divide the annualised spread by 4 for the quarterly payment
@@ -181,12 +188,14 @@ class NonMaturingDeposit(Instrument):
         self.decay_rate = decay_rate
         self.beta_model = beta_model
     
-    def get_cash_flows(self, yield_curve) -> dict[float, float]:
+    def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
         periods = int(np.floor(self.maturity))
         cash_flows = {}
 
         if self.beta_model is not None:
-            current_market_rate = yield_curve.get_rate(0.25)
+            if curve is None:
+                raise ValueError("A deposit with a beta model needs a curve.")
+            current_market_rate = curve.get_rate(0.25)
             active_rate = self.beta_model.calculate_deposit_rate(self.rate, current_market_rate)
         else:
             active_rate = self.rate
@@ -228,7 +237,9 @@ class InterestRateSwap(Instrument):
         self.curve = curve
         self.is_payer = is_payer # True = Pay Fixed/Rec Float. False = Rec Fixed/Pay Float
 
-    def get_cash_flows(self) -> dict[float, float]:
+    def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
+        # Later floating payments reset to the active curve, so they move under a shock
+        active_curve = curve if curve is not None else self.curve
         # Step through time in quarters (the highest frequency leg)
         periods_quarterly = int(np.floor(self.maturity * 4))
         cash_flows = {}
@@ -240,9 +251,11 @@ class InterestRateSwap(Instrument):
             t = p * 0.25
             t_prev = (p - 1) * 0.25
 
-            # 1. Floating Leg (Quarterly)
-            df_prev = self.curve.get_discount_factor(t_prev)
-            df_curr = self.curve.get_discount_factor(t)
+            # 1. Floating Leg (Quarterly). The first payment was fixed before
+            # any shock, so it always comes from my own curve.
+            projection_curve = self.curve if p == 1 else active_curve
+            df_prev = projection_curve.get_discount_factor(t_prev)
+            df_curr = projection_curve.get_discount_factor(t)
             forward_rate_qtr = (df_prev / df_curr) - 1.0
             quarterly_spread = self.float_spread / 4.0
             float_cf = self.notional * (forward_rate_qtr + quarterly_spread)
@@ -274,7 +287,7 @@ class RepurchaseAgreement(Instrument):
         super().__init__(notional, rate, maturity)
         self.collateral_id = collateral_id
 
-    def get_cash_flows(self) -> dict[float, float]:
+    def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
         if self.maturity <= 0:
             return {0.0: self.notional}
         
@@ -297,7 +310,7 @@ class RevolvingCredit(Instrument):
         self.repayment_rate = repayment_rate
         self.drawdown_rate = drawdown_rate
     
-    def get_cash_flows(self) -> dict[float, float]:
+    def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
         periods = int(np.floor(self.maturity))
         cash_flows = {}
 
