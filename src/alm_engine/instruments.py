@@ -172,7 +172,7 @@ class FloatingRateNote(Instrument):
 class NonMaturingDeposit(Instrument):
     """
     A liability product with no contractual maturity (e.g. Checking Account).
-    Cash flows are modeled using a behavioural assumption of annual runoff (decay rate)
+    Cash flows are monthly, using a behavioural assumption of annual runoff (decay rate)
     up to a maximum modeling horizon.
     """
     def __init__(self, notional: float, rate: float, max_maturity: float, decay_rate: float,
@@ -191,7 +191,7 @@ class NonMaturingDeposit(Instrument):
         self.curve = curve
     
     def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
-        periods = int(np.floor(self.maturity))
+        periods = int(round(self.maturity * 12))
         cash_flows = {}
 
         if self.beta_model is not None:
@@ -206,24 +206,26 @@ class NonMaturingDeposit(Instrument):
         else:
             active_rate = self.rate
 
-        if periods  <= 0:
-            return {self.maturity: self.notional}
-        
+        if periods <= 0:
+            return {max(self.maturity, 0.0): self.notional}
+
+        # The monthly runoff that compounds to the annual decay rate
+        monthly_decay = cpr_to_smm(self.decay_rate)
         remaining_balance = self.notional
 
-        for t in range(1, periods + 1):
+        for m in range(1, periods + 1):
             # Calculate interest paid on the remaining balance
-            interest_payment = remaining_balance * active_rate
+            interest_payment = remaining_balance * active_rate / 12.0
 
             # Calculate the principal runoff for this period
-            if t == periods:
+            if m == periods:
                 # At the end of the modeling horizon, all remaining balances run off
                 principal_runoff = remaining_balance
             else:
-                principal_runoff = remaining_balance * self.decay_rate
+                principal_runoff = remaining_balance * monthly_decay
 
             # Total cash flow is the runoff plus interest
-            cash_flows[float(t)] = principal_runoff + interest_payment
+            cash_flows[m / 12] = principal_runoff + interest_payment
 
             # Reduce the balance for the next period
             remaining_balance -= principal_runoff

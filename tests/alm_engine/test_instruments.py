@@ -125,16 +125,35 @@ def test_non_maturing_deposit_cash_flows():
     nmd = NonMaturingDeposit(notional=-100000.0, rate=0.01, max_maturity=3.0, decay_rate=0.20)
     cfs = nmd.get_cash_flows()
 
-    assert len(cfs) == 3
+    # One payment a month
+    assert len(cfs) == 36
 
-    # Year 1: Interest = -100k * 1% = -1k. Runoff = -100k * 20% = -20k. Total = -21k
-    assert np.isclose(cfs[1.0], -21000.0)
+    # A share S = 0.80^(1/12) stays each month, so 80% is left after a year.
+    # Month k pays the runoff plus a month's interest on the opening balance.
+    survival = 0.80 ** (1.0 / 12.0)
+    for k in (1, 12, 35):
+        opening_balance = -100000.0 * survival ** (k - 1)
+        expected = opening_balance * ((1.0 - survival) + 0.01 / 12)
+        assert np.isclose(cfs[k / 12], expected), f"month {k}"
 
-    # Year 2: Remaining bal = -80k. Interest = -800. Runoff = -16k. Total = -16.8k
-    assert np.isclose(cfs[2.0], -16800)
+    # Month 36 (Final): everything left runs off, with its last month of interest
+    assert np.isclose(cfs[3.0], -100000.0 * survival ** 35 * (1.0 + 0.01 / 12))
 
-    # Year 3 (Final): Remaining bal = -64k. Interest = -640. Runoff = -64k. Total = 64.64k
-    assert np.isclose(cfs[3.0], -64640.0)
+def test_deposit_is_worth_par_at_its_own_rate():
+    # Discounted at the rate it pays, a deposit is worth its balance, whatever the decay
+    nmd = NonMaturingDeposit(notional=-100.0, rate=0.06, max_maturity=10.0, decay_rate=0.35)
+
+    value = sum(cf / 1.005 ** (t * 12) for t, cf in nmd.get_cash_flows().items())
+
+    assert np.isclose(value, -100.0)
+
+def test_deposit_runs_to_its_true_horizon():
+    # 2.5 years is 30 months, not 2 years
+    nmd = NonMaturingDeposit(notional=-100.0, rate=0.01, max_maturity=2.5, decay_rate=0.2)
+    cfs = nmd.get_cash_flows()
+
+    assert len(cfs) == 30
+    assert np.isclose(max(cfs), 2.5)
 
 def test_interest_rate_swap_cash_flows():
     # Flat continuous yield curve at 5%
@@ -260,5 +279,6 @@ def test_nmd_reprices_by_the_beta_under_a_shock(shocked_3m, expected_rate):
     shocked = YieldCurve(tenors=[0.25, 10.0], rates=[shocked_3m, 0.05])
     cfs = make_beta_deposit().get_cash_flows(shocked)
 
-    # Year 1: 20 of runoff plus interest on 100
-    assert np.isclose(cfs[1.0], -(20.0 + 100.0 * expected_rate))
+    # Month 1: a month of runoff plus a month's interest on 100
+    runoff = 100.0 * (1.0 - 0.80 ** (1.0 / 12.0))
+    assert np.isclose(cfs[1 / 12], -(runoff + 100.0 * expected_rate / 12))
