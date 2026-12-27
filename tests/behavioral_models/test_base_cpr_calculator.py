@@ -1,6 +1,6 @@
 import pytest
 import numpy as np
-from src.behavioral_models.base_cpr_calculator import BaseCPRCalculator
+from behavioral_models.base_cpr_calculator import BaseCPRCalculator
 
 def test_empirical_base_cpr_pipeline():
     calculator = BaseCPRCalculator(random_seed=42)

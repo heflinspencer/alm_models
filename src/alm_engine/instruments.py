@@ -1,8 +1,8 @@
 from abc import ABC, abstractmethod
 import numpy as np
 from scipy.optimize import brentq
-from src.alm_engine.yield_curve import YieldCurve
-from src.behavioral_models.prepayment_model import MortgagePrepaymentModel, cpr_to_smm
+from alm_engine.yield_curve import YieldCurve
+from behavioral_models.prepayment_model import MortgagePrepaymentModel, cpr_to_smm
 
 def payment_times(maturity: float, per_year: int) -> list[float]:
     """

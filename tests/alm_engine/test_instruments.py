@@ -1,14 +1,14 @@
 import pytest
 import numpy as np
-from src.alm_engine.instruments import TermDeposit, RetailMortgage
-from src.alm_engine.yield_curve import YieldCurve
-from src.alm_engine.instruments import FixedRateBond, FloatingRateNote
-from src.alm_engine.instruments import NonMaturingDeposit
-from src.alm_engine.instruments import InterestRateSwap
-from src.alm_engine.instruments import RepurchaseAgreement
-from src.alm_engine.instruments import RevolvingCredit
-from src.alm_engine.instruments import payment_times
-from src.behavioral_models.nmd_beta_model import NMDBetaModel
+from alm_engine.instruments import TermDeposit, RetailMortgage
+from alm_engine.yield_curve import YieldCurve
+from alm_engine.instruments import FixedRateBond, FloatingRateNote
+from alm_engine.instruments import NonMaturingDeposit
+from alm_engine.instruments import InterestRateSwap
+from alm_engine.instruments import RepurchaseAgreement
+from alm_engine.instruments import RevolvingCredit
+from alm_engine.instruments import payment_times
+from behavioral_models.nmd_beta_model import NMDBetaModel
 
 def test_term_deposit_cash_flows():
     # A 100k deposit at 5% for 2 years

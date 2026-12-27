@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import LinearRegression
-from src.behavioral_models.nmd_beta_model import NMDBetaModel
+from behavioral_models.nmd_beta_model import NMDBetaModel
 
 class NMDBetaCalibrator:
     """

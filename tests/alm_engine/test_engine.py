@@ -1,11 +1,11 @@
 import pytest
 import numpy as np
-from src.alm_engine.yield_curve import YieldCurve
-from src.alm_engine.instruments import (
+from alm_engine.yield_curve import YieldCurve
+from alm_engine.instruments import (
     TermDeposit, FixedRateBond, RetailMortgage, FloatingRateNote,
     NonMaturingDeposit, InterestRateSwap, RepurchaseAgreement, RevolvingCredit
 )
-from src.alm_engine.engine import ALMEngine
+from alm_engine.engine import ALMEngine
 
 def test_alm_engine_eve_calculation():
     # Flat 3% curve

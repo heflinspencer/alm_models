@@ -1,6 +1,6 @@
 import numpy as np
-from src.behavioral_models.nmd_beta_model import NMDBetaModel
-from src.behavioral_models.nmd_calibrator import NMDBetaCalibrator
+from behavioral_models.nmd_beta_model import NMDBetaModel
+from behavioral_models.nmd_calibrator import NMDBetaCalibrator
 
 def test_nmd_beta_calibrator():
     # 1. Setup the Calibrator and Generate 5 years of synthetic history

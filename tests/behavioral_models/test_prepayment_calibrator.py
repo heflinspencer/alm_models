@@ -1,12 +1,12 @@
 import pytest
 import numpy as np
-from src.behavioral_models.base_cpr_calculator import BaseCPRCalculator
-from src.behavioral_models.prepayment_calibrator import HybridPrepaymentCalibrator
-from src.behavioral_models.prepayment_model import (
+from behavioral_models.base_cpr_calculator import BaseCPRCalculator
+from behavioral_models.prepayment_calibrator import HybridPrepaymentCalibrator
+from behavioral_models.prepayment_model import (
     MortgagePrepaymentModel, cpr_to_smm, smm_to_cpr
 )
-from src.alm_engine.instruments import RetailMortgage
-from src.alm_engine.yield_curve import YieldCurve
+from alm_engine.instruments import RetailMortgage
+from alm_engine.yield_curve import YieldCurve
 
 def test_hybrid_model_calibration_and_ml_effects():
     # 1. Generate tape and calculate SMM

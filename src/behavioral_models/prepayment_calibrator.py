@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import curve_fit
 from sklearn.ensemble import RandomForestRegressor
-from src.behavioral_models.prepayment_model import MortgagePrepaymentModel, cpr_to_smm
+from behavioral_models.prepayment_model import MortgagePrepaymentModel, cpr_to_smm
 
 class HybridPrepaymentCalibrator:
     """

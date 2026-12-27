@@ -1,6 +1,6 @@
 import numpy as np
-from src.alm_engine.yield_curve import YieldCurve
-from src.alm_engine.instruments import Instrument
+from alm_engine.yield_curve import YieldCurve
+from alm_engine.instruments import Instrument
 
 class ALMEngine:
     """
