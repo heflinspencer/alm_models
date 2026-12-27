@@ -14,18 +14,11 @@ class ALMEngine:
     def calculate_eve(self, curve: YieldCurve = None) -> float:
         """
         Calculates the Economic Value of Equity (EVE) by summing the Present Value
-        of all cash flows in the portfolio.
+        of all cash flows in the portfolio. Each instrument is discounted on the
+        curve plus its own discount margin, which does not change under a shock.
         """
         active_curve = curve if curve is not None else self.baseline_curve
-        eve = 0.0
-
-        for instrument in self.portfolio:
-            cash_flows = instrument.get_cash_flows(active_curve)
-            for t, cf in cash_flows.items():
-                discount_factor = active_curve.get_discount_factor(t)
-                eve += cf * discount_factor
-        
-        return eve
+        return sum(instrument.present_value(active_curve) for instrument in self.portfolio)
     
     def shift_curve_parallel(self, bps_shift: float, floor: float = 0.0) -> YieldCurve:
         """

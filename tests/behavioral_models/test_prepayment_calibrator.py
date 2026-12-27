@@ -102,7 +102,8 @@ def test_refinancing_limits_the_gain_when_rates_fall(hybrid_model):
     def gain(prepayment_model):
         def value(rate):
             mortgage = RetailMortgage(notional=100.0, rate=0.05, maturity=10.0,
-                                      prepayment_model=prepayment_model, fico=750)
+                                      prepayment_model=prepayment_model, fico=750,
+                                      mortgage_spread=0.0)
             curve = YieldCurve(tenors=[0.0, 30.0], rates=[rate, rate])
             return sum(cf * np.exp(-rate * t) for t, cf in mortgage.get_cash_flows(curve).items())
         return value(0.03) - value(0.05)

@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 import numpy as np
+from scipy.optimize import brentq
 from src.alm_engine.yield_curve import YieldCurve
 from src.behavioral_models.prepayment_model import MortgagePrepaymentModel, cpr_to_smm
 
@@ -55,6 +56,8 @@ class Instrument(ABC):
         self.notional = notional
         self.rate = rate
         self.maturity = maturity
+        # Continuous annual margin over the curve. Zero means valued on the curve itself.
+        self.discount_margin = 0.0
 
     @abstractmethod
     def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
@@ -65,6 +68,31 @@ class Instrument(ABC):
         Fixed instruments ignore it. Rate-sensitive ones use it to project cash flows.
         """
         pass
+
+    def present_value(self, curve: YieldCurve) -> float:
+        """Values the cash flows on the curve plus this product's discount margin."""
+        return sum(
+            cf * curve.get_discount_factor(t) * np.exp(-self.discount_margin * t)
+            for t, cf in self.get_cash_flows(curve).items()
+        )
+
+    def calibrate_margin(self, curve: YieldCurve) -> float:
+        """
+        Sets the discount margin so that the product is worth its balance on this curve.
+
+        Customer rates include a margin over the curve. It is in the cash flows, so it
+        must be in the discounting too. Calibrate once, on the curve before any shock:
+        the margin then stays the same in every scenario.
+        """
+        on_curve = {t: cf * curve.get_discount_factor(t)
+                    for t, cf in self.get_cash_flows(curve).items()}
+
+        def difference_from_balance(margin):
+            value = sum(pv * np.exp(-margin * t) for t, pv in on_curve.items())
+            return value / self.notional - 1.0
+
+        self.discount_margin = float(brentq(difference_from_balance, -1.0, 1.0, xtol=1e-14))
+        return self.discount_margin
 
 class TermDeposit(Instrument):
     """
@@ -87,15 +115,20 @@ class RetailMortgage(Instrument):
     """
     def __init__(self, notional: float, rate: float, maturity: float,
                  prepayment_model: MortgagePrepaymentModel = None,
-                 fico: int = 700, burnout: int = 0):
+                 fico: int = 700, burnout: int = 0, mortgage_spread: float = None):
         """
         :param fico: The borrower's credit score (affects refinancing efficiency).
         :param burnout: 1 if the borrower has missed previous refi opportunities, 0 otherwise.
+        :param mortgage_spread: New mortgage rates less the 10-year curve rate (e.g., 0.02 for 2%).
+        Required with a prepayment model: borrowers refinance at mortgage rates, not at the curve.
         """
+        if prepayment_model is not None and mortgage_spread is None:
+            raise ValueError("A mortgage with a prepayment model needs a mortgage_spread.")
         super().__init__(notional=notional, rate=rate, maturity=maturity)
         self.prepayment_model = prepayment_model
         self.fico = fico
         self.burnout = burnout
+        self.mortgage_spread = mortgage_spread
 
     def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
         periods = int(round(self.maturity * 12))
@@ -103,15 +136,15 @@ class RetailMortgage(Instrument):
         if periods <= 0:
             return {max(self.maturity, 0.0): self.notional}
 
-        # Pricing Context Queries
-        if curve is not None:
-            current_market_rate = curve.get_rate(10.0)
-        else:
-            current_market_rate = self.rate
-
         # The market rate is the same in every period, so one speed covers them all
         smm = 0.0
         if self.prepayment_model:
+            # The rate a borrower could refinance at today
+            if curve is not None:
+                current_market_rate = curve.get_rate(10.0) + self.mortgage_spread
+            else:
+                current_market_rate = self.rate
+
             # ML Injection: Pass the borrower's behavioral profile to the hybrid model
             smm = cpr_to_smm(self.prepayment_model.calculate_cpr(
                 contractual_rate=self.rate,
@@ -282,6 +315,9 @@ class InterestRateSwap(Instrument):
         self.curve = curve
         self.current_rate = current_rate
         self.is_payer = is_payer # True = Pay Fixed/Rec Float. False = Rec Fixed/Pay Float
+
+    def calibrate_margin(self, curve: YieldCurve) -> float:
+        raise ValueError("A swap has no balance, so it has no margin: value it on the curve.")
 
     def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
         # Later floating payments reset to the active curve, so they move under a shock

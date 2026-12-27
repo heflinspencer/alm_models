@@ -143,3 +143,16 @@ def test_payer_swap_gains_when_rates_rise():
     assert np.isclose(results["baseline_eve"], swap_value(0.05))
     assert np.isclose(results["shocked_eve"], swap_value(0.07))
     assert results["delta_eve"] > 0.0
+
+def test_engine_discounts_with_each_products_margin():
+    # Assets of 100 funded by 90 of deposits: equity is worth 10 today
+    loan = TermDeposit(notional=100.0, rate=0.07, maturity=5.0)
+    deposit = TermDeposit(notional=-90.0, rate=0.02, maturity=1.0)
+    for product in (loan, deposit):
+        product.calibrate_margin(FLAT_5)
+    engine = ALMEngine(portfolio=[loan, deposit], baseline_curve=FLAT_5)
+
+    results = engine.calculate_eve_sensitivity(bps_shock=200)
+
+    assert np.isclose(results["baseline_eve"], 10.0)
+    assert np.isclose(results["shocked_eve"], 100.0 * np.exp(-0.10) - 90.0 * np.exp(-0.02))

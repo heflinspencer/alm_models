@@ -143,12 +143,20 @@ baseline_curve = YieldCurve(tenors=[0.25, 1.0, 10.0, 30.0], rates=[0.04, 0.04, 0
 # 3. Initialize Portfolio & Evaluate EVE
 portfolio = [
     RetailMortgage(notional=100_000_000, rate=0.05, maturity=30.0, 
-                   prepayment_model=hybrid_model, fico=800, burnout=0)
+                   prepayment_model=hybrid_model, fico=800, burnout=0,
+                   mortgage_spread=0.01)  # new mortgages cost 1% more than the 10-year rate
 ]
+
+# The margin in the loan rate goes in the discounting too, so the loan starts at its balance
+for product in portfolio:
+    product.calibrate_margin(baseline_curve)
 
 engine = ALMEngine(portfolio=portfolio, baseline_curve=baseline_curve)
 eve = engine.calculate_eve(baseline_curve)
 print(f"Baseline Economic Value of Equity: ${eve:,.2f}")
+
+shock = engine.calculate_eve_sensitivity(bps_shock=200)
+print(f"Change at +200 bps: ${shock['delta_eve']:,.2f}")
 ```
 
 ### Model Risk Management (MRM) Testing

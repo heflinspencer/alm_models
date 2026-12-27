@@ -52,7 +52,7 @@ def test_mortgage_prepayments_leave_a_smaller_pool_on_the_same_schedule():
     # Survivors keep to the original schedule, so in month k the pool pays
     #   S^(k-1) * (payment + (1 - S) * scheduled balance after month k)
     mortgage = RetailMortgage(notional=100.0, rate=0.06, maturity=25.0,
-                              prepayment_model=FlatSpeed(0.10))
+                              prepayment_model=FlatSpeed(0.10), mortgage_spread=0.02)
     cfs = mortgage.get_cash_flows()
 
     survival = 0.90 ** (1.0 / 12.0)
@@ -68,7 +68,7 @@ def test_mortgage_prepayments_leave_a_smaller_pool_on_the_same_schedule():
 def test_mortgage_is_worth_par_at_its_own_rate(cpr):
     # Discounted at the coupon, a mortgage is worth par at any prepayment speed
     mortgage = RetailMortgage(notional=100.0, rate=0.06, maturity=25.0,
-                              prepayment_model=FlatSpeed(cpr))
+                              prepayment_model=FlatSpeed(cpr), mortgage_spread=0.02)
 
     value = sum(cf / 1.005 ** (t * 12) for t, cf in mortgage.get_cash_flows().items())
 
@@ -366,3 +366,67 @@ def test_between_resets_the_current_rate_is_required(build):
     # It was fixed in the past, so today's curve cannot supply it
     with pytest.raises(ValueError, match="current_rate"):
         build()
+
+class RecordingSpeed:
+    """Remembers the market rate it was asked about."""
+    def calculate_cpr(self, contractual_rate, market_rate, fico, burnout):
+        self.market_rate = market_rate
+        return 0.10
+
+def test_mortgage_market_rate_is_the_10_year_rate_plus_the_spread():
+    speed = RecordingSpeed()
+    mortgage = RetailMortgage(notional=100.0, rate=0.07, maturity=30.0,
+                              prepayment_model=speed, mortgage_spread=0.0225)
+
+    mortgage.get_cash_flows(YieldCurve(tenors=[1.0, 10.0, 30.0], rates=[0.045, 0.049, 0.053]))
+
+    # 4.90% + 2.25%
+    assert np.isclose(speed.market_rate, 0.0715)
+
+def test_mortgage_with_a_prepayment_model_needs_a_spread():
+    # Without it, borrowers would seem able to refinance at the 10-year curve rate
+    with pytest.raises(ValueError, match="mortgage_spread"):
+        RetailMortgage(notional=100.0, rate=0.07, maturity=30.0,
+                       prepayment_model=FlatSpeed(0.10))
+
+# On a flat curve the margin is the product's own rate, continuously
+# compounded, less the curve rate, whatever its cash flows look like
+@pytest.mark.parametrize("instrument, expected_margin", [
+    (TermDeposit(notional=-100.0, rate=0.03, maturity=2.0), np.log(1.03) - 0.05),
+    (FixedRateBond(notional=100.0, rate=0.06, maturity=5.0), 2 * np.log(1.03) - 0.05),
+    (NonMaturingDeposit(notional=-100.0, rate=0.01, max_maturity=5.0, decay_rate=0.2),
+     12 * np.log(1 + 0.01 / 12) - 0.05),
+    (RetailMortgage(notional=100.0, rate=0.07, maturity=30.0,
+                    prepayment_model=FlatSpeed(0.10), mortgage_spread=0.02),
+     12 * np.log(1 + 0.07 / 12) - 0.05),
+    (FloatingRateNote(notional=100.0, spread=0.01, maturity=5.0, curve=flat_curve(0.05)),
+     4 * np.log(np.exp(0.05 / 4) + 0.01 / 4) - 0.05),
+], ids=lambda value: type(value).__name__)
+def test_margin_makes_a_product_worth_its_balance_today(instrument, expected_margin):
+    curve = flat_curve(0.05)
+
+    margin = instrument.calibrate_margin(curve)
+
+    assert np.isclose(margin, expected_margin)
+    assert np.isclose(instrument.present_value(curve), instrument.notional)
+
+def test_margin_does_not_change_under_a_shock():
+    deposit = TermDeposit(notional=-100.0, rate=0.03, maturity=2.0)
+    deposit.calibrate_margin(flat_curve(0.05))
+
+    # Worth 100 today, so a 2% rise for 2 years leaves 100 * exp(-0.04)
+    assert np.isclose(deposit.present_value(flat_curve(0.07)), -100.0 * np.exp(-0.04))
+
+def test_without_a_margin_a_product_is_discounted_on_the_curve():
+    bond = FixedRateBond(notional=100.0, rate=0.05, maturity=2.0)
+    expected = present_value(bond.get_cash_flows(), 0.05)
+
+    assert np.isclose(bond.present_value(flat_curve(0.05)), expected)
+
+def test_a_swap_has_no_margin():
+    # A swap has no balance to be worth: it stays at market value
+    swap = InterestRateSwap(notional=100.0, fixed_rate=0.05, float_spread=0.0,
+                            maturity=5.0, curve=flat_curve(0.05))
+
+    with pytest.raises(ValueError, match="swap"):
+        swap.calibrate_margin(flat_curve(0.05))
