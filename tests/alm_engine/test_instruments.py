@@ -24,7 +24,8 @@ def test_retail_mortgage_cash_flows():
     mortgage = RetailMortgage(notional=500000, rate=0.04, maturity=30.0)
     cfs = mortgage.get_cash_flows()
 
-    assert len(cfs) == 30
+    # One payment a month
+    assert len(cfs) == 360
 
     # Calculate the sum of all payments over 30 years
     total_paid = sum(cfs.values())
@@ -32,9 +33,58 @@ def test_retail_mortgage_cash_flows():
     # The total amount paid over the life of a mortgage must exceed the principal
     assert total_paid > 500000.0
 
-    # Check the specific annual payment amount using the known formula result
-    # For 500k at 4% over 30 years, annual payment is approximately 28,915.05
-    assert np.isclose(cfs[1.0], 28915.045, atol=0.01)
+    # Check the monthly payment against the known formula result
+    # For 500k at 4% over 30 years, the monthly payment is approximately 2,387.08
+    assert np.isclose(cfs[1.0], 2387.0765, atol=0.001)
+    assert np.isclose(cfs[30.0], 2387.0765, atol=0.001)
+
+class FlatSpeed:
+    """Prepays at the same annual speed whatever rates do."""
+    def __init__(self, cpr):
+        self.cpr = cpr
+
+    def calculate_cpr(self, **kwargs):
+        return self.cpr
+
+def test_mortgage_prepayments_leave_a_smaller_pool_on_the_same_schedule():
+    # At 10% CPR, a share S = 0.90^(1/12) of the pool survives each month.
+    # Survivors keep to the original schedule, so in month k the pool pays
+    #   S^(k-1) * (payment + (1 - S) * scheduled balance after month k)
+    mortgage = RetailMortgage(notional=100.0, rate=0.06, maturity=25.0,
+                              prepayment_model=FlatSpeed(0.10))
+    cfs = mortgage.get_cash_flows()
+
+    survival = 0.90 ** (1.0 / 12.0)
+    payment = 100.0 * 0.005 / (1.0 - 1.005 ** -300)
+
+    assert len(cfs) == 300
+    for k in (1, 12, 120, 299, 300):
+        scheduled_balance = payment * (1.0 - 1.005 ** -(300 - k)) / 0.005
+        expected = survival ** (k - 1) * (payment + (1.0 - survival) * scheduled_balance)
+        assert np.isclose(cfs[k / 12], expected), f"month {k}"
+
+@pytest.mark.parametrize("cpr", [0.0, 0.10, 0.45, 0.99])
+def test_mortgage_is_worth_par_at_its_own_rate(cpr):
+    # Discounted at the coupon, a mortgage is worth par at any prepayment speed
+    mortgage = RetailMortgage(notional=100.0, rate=0.06, maturity=25.0,
+                              prepayment_model=FlatSpeed(cpr))
+
+    value = sum(cf / 1.005 ** (t * 12) for t, cf in mortgage.get_cash_flows().items())
+
+    assert np.isclose(value, 100.0)
+
+def test_mortgage_runs_to_its_true_maturity():
+    # 2.9 years is 34.8 months, so 35 payments, not 2 years
+    cfs = RetailMortgage(notional=100.0, rate=0.05, maturity=2.9).get_cash_flows()
+
+    assert len(cfs) == 35
+    assert np.isclose(max(cfs), 35 / 12)
+
+def test_interest_free_mortgage_still_amortises():
+    cfs = RetailMortgage(notional=120.0, rate=0.0, maturity=1.0).get_cash_flows()
+
+    assert len(cfs) == 12
+    assert np.allclose(list(cfs.values()), 10.0)
 
 def test_fixed_rate_bond_cash_flows():
     # 1M bond at 3% for 5 years (Semi-annual)

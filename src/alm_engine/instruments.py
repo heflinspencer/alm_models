@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 import numpy as np
 from src.alm_engine.yield_curve import YieldCurve
-from src.behavioral_models.prepayment_model import MortgagePrepaymentModel
+from src.behavioral_models.prepayment_model import MortgagePrepaymentModel, cpr_to_smm
 
 class Instrument(ABC):
     """
@@ -43,8 +43,9 @@ class TermDeposit(Instrument):
     
 class RetailMortgage(Instrument):
     """
-    An asset product that pays fixed annual installments, amortising the principal
-    down to zero over the maturity of the loan.
+    An asset product that pays monthly installments, amortising the principal
+    down to zero over the maturity of the loan. Prepayments are full redemptions:
+    they shrink the pool, and the surviving loans keep to their original schedule.
     """
     def __init__(self, notional: float, rate: float, maturity: float,
                  prepayment_model: MortgagePrepaymentModel = None,
@@ -59,17 +60,10 @@ class RetailMortgage(Instrument):
         self.burnout = burnout
 
     def get_cash_flows(self, curve: YieldCurve = None) -> dict[float, float]:
-        periods = int(np.floor(self.maturity))
-        
-        if periods <= 0 or self.rate == 0.0:
-            # Fallback for 0% rate or zero maturity
-            return {self.maturity: self.notional}
-        
-        # The standard amortisation annuity formula
-        annuity = self.notional * (self.rate * (1 + self.rate)**periods) / ((1 + self.rate)**periods - 1)
+        periods = int(round(self.maturity * 12))
 
-        cash_flows = {}
-        remaining_balance = self.notional
+        if periods <= 0:
+            return {max(self.maturity, 0.0): self.notional}
 
         # Pricing Context Queries
         if curve is not None:
@@ -77,38 +71,37 @@ class RetailMortgage(Instrument):
         else:
             current_market_rate = self.rate
 
-        for t in range(1, periods + 1):
-            if remaining_balance <= 0.001:
-                break
+        # The market rate is the same in every period, so one speed covers them all
+        smm = 0.0
+        if self.prepayment_model:
+            # ML Injection: Pass the borrower's behavioral profile to the hybrid model
+            smm = cpr_to_smm(self.prepayment_model.calculate_cpr(
+                contractual_rate=self.rate,
+                market_rate=current_market_rate,
+                fico=self.fico,
+                burnout=self.burnout
+            ))
 
-            interest = remaining_balance * self.rate
+        monthly_rate = self.rate / 12.0
+        cash_flows = {}
+        remaining_balance = self.notional
 
-            if t == periods:
-                principal = remaining_balance
+        for m in range(1, periods + 1):
+            months_left = periods - m + 1
+            interest = remaining_balance * monthly_rate
+
+            # Level payment on the loans still in the pool, over the months left
+            if monthly_rate == 0.0:
+                contractual_principal = remaining_balance / months_left
             else:
-                contractual_principal = min(annuity - interest, remaining_balance)
-                if contractual_principal > remaining_balance:
-                    contractual_principal = remaining_balance
-                
-                prepayment = 0.0
-                if self.prepayment_model:
-                    # ML Injection: Pass the borrower's behavioral profile to the hybrid model
-                    cpr = self.prepayment_model.calculate_cpr(
-                        contractual_rate=self.rate,
-                        market_rate=current_market_rate,
-                        fico=self.fico,
-                        burnout=self.burnout
-                    )
-                    prepayment = (remaining_balance - contractual_principal) * cpr
-                
-                principal = min(contractual_principal + prepayment, remaining_balance)
+                payment = remaining_balance * monthly_rate / (1 - (1 + monthly_rate)**-months_left)
+                contractual_principal = payment - interest
 
-                if principal > remaining_balance:
-                    principal = remaining_balance
+            prepayment = (remaining_balance - contractual_principal) * smm
 
-            cash_flows[float(t)] = interest + principal
-            remaining_balance -= principal
-                
+            cash_flows[m / 12] = interest + contractual_principal + prepayment
+            remaining_balance -= contractual_principal + prepayment
+
         return cash_flows
     
 class FixedRateBond(Instrument):
